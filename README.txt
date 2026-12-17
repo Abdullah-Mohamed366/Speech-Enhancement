@@ -1,4 +1,4 @@
-Speech Enhancement – DSP Project
+Speech Enhancement – ( DSP Project )
 
 1. Project Description
 
