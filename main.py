@@ -1,11 +1,15 @@
 
 import math
 import os
+import sys
 import wave
 import numpy as np
 
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    BASE_DIR = os.path.dirname(sys.executable)
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INPUT_FILE = os.path.join(BASE_DIR, "noisy_fan.wav")
 OUTPUT_FILE = os.path.join(BASE_DIR, "enhanced.wav")
 CLEAN_REFERENCE = os.path.join(BASE_DIR, "clean_reference.wav")
