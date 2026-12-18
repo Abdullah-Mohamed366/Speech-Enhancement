@@ -2,9 +2,9 @@ Speech Enhancement – ( DSP Project )
 
 1. Project Description
 
-This project implements a basic speech enhancement system using Digital Signal Processing (DSP) techniques.
+-This project implements a basic speech enhancement system using Digital Signal Processing (DSP) techniques.
 
-The system reduces stationary background noise, such as fan noise, from a noisy speech recording while preserving the speech signal.
+-The system reduces stationary background noise, such as fan noise, from a noisy speech recording while preserving the speech signal.
 
 2. Implemented DSP Techniques
 
@@ -99,6 +99,7 @@ Basic WAV file reading and writing use Python's standard `wave` module.
 The following audio files are provided for the project demonstration:
 
 - `noisy_fan.wav`: Noisy speech input used to demonstrate noise reduction.
+
 - `fan_noise.wav`: Fan noise sample provided as a noise reference.
 - `clean_reference.wav`: Clean speech reference used to calculate SNR before and after enhancement.
 
