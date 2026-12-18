@@ -20,14 +20,14 @@ ALPHA = 2.5
 BETA = 0.02
 NOISE_DURATION = 0.5
 
-
+  
 def load_wav(filename):
     with wave.open(filename, "rb") as wav:
         channels = wav.getnchannels()
         sample_rate = wav.getframerate()
         sample_width = wav.getsampwidth()
         frames = wav.readframes(wav.getnframes())
-
+  
     if sample_width == 1:
         audio = np.frombuffer(frames, dtype=np.uint8)
         audio = (audio.astype(np.float64) - 128.0) / 128.0
@@ -280,3 +280,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+// 
