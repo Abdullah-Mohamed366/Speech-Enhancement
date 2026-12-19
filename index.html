@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Speech Enhancement — Custom Adaptive DSP Studio</title>
+  <link rel="stylesheet" href="./web/styles.css" />
+</head>
+<body>
+  <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
+
+  <header class="site-header container">
+    <div class="header-top">
+      <span class="badge">Single-Channel DSP &bull; Custom Radix-2 FFT &bull; Zero External Audio Libraries</span>
+      <a
+        class="repo-link"
+        href="https://github.com/Abdullah-Mohamed366/Speech-Enhancement"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        GitHub Repository &nearr;
+      </a>
+    </div>
+    <h1>Adaptive Speech Enhancement Studio</h1>
+    <p class="subtitle">
+      Single-input background noise suppression running 100% client-side in your browser using
+      custom STFT/ISTFT, block-adaptive noise floor estimation, and spectro-temporal spectral subtraction.
+    </p>
+  </header>
+
+  <main class="container stack">
+    <!-- Input & Controls -->
+    <section class="card controls-card" aria-labelledby="controls-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="controls-heading">1. Audio Input &amp; Parameters</h2>
+          <p class="muted">Upload a noisy PCM WAV file (8/16/24/32-bit), record from your mic, or load the project demo.</p>
+        </div>
+        <div class="quick-actions">
+          <button id="demoRainBtn" type="button" class="btn btn-secondary">
+            Demo: Rain Noise
+          </button>
+          <button id="demoTrafficBtn" type="button" class="btn btn-secondary">
+            Demo: Traffic Noise
+          </button>
+          <button id="recordBtn" type="button" class="btn btn-outline">
+            Record Mic
+          </button>
+        </div>
+      </div>
+
+      <div class="upload-grid">
+        <label id="noisyDropzone" class="dropzone" for="noisyFileInput">
+          <input id="noisyFileInput" type="file" accept=".wav,audio/wav" hidden />
+          <span class="drop-title">Noisy Speech Input (.wav)</span>
+          <span id="noisyFileName" class="drop-sub">Click or drag &amp; drop a WAV file here</span>
+        </label>
+
+        <label id="cleanDropzone" class="dropzone dropzone-optional" for="cleanFileInput">
+          <input id="cleanFileInput" type="file" accept=".wav,audio/wav" hidden />
+          <span class="drop-title">Clean Reference (.wav) <span class="tag">Optional</span></span>
+          <span id="cleanFileName" class="drop-sub">Used only after enhancement to compute SNR, SegSNR &amp; RMSE</span>
+        </label>
+      </div>
+
+      <div class="params-row">
+        <div class="slider-group">
+          <div class="slider-label">
+            <label for="alphaRange">Over-subtraction (&alpha;)</label>
+            <output id="alphaValue" for="alphaRange">2.5</output>
+          </div>
+          <input id="alphaRange" type="range" min="0.5" max="5.0" step="0.1" value="2.5" />
+          <small class="muted">Higher values suppress more noise; lower values preserve softer speech.</small>
+        </div>
+
+        <div class="slider-group">
+          <div class="slider-label">
+            <label for="betaRange">Spectral Floor (&beta;)</label>
+            <output id="betaValue" for="betaRange">0.02</output>
+          </div>
+          <input id="betaRange" type="range" min="0.00" max="0.20" step="0.01" value="0.02" />
+          <small class="muted">Minimum residual floor to prevent harsh spectral clipping.</small>
+        </div>
+
+        <div class="action-buttons">
+          <button id="enhanceBtn" type="button" class="btn btn-primary" disabled>
+            Enhance Speech
+          </button>
+          <a id="downloadBtn" class="btn btn-success disabled" aria-disabled="true" download="enhanced.wav">
+            Download enhanced.wav
+          </a>
+        </div>
+      </div>
+
+      <div id="statusBar" class="status-bar" role="status" aria-live="polite">
+        <span id="statusText">Ready. Upload a noisy WAV file or click &ldquo;Demo: Rain Noise&rdquo;.</span>
+        <div class="progress-track" aria-hidden="true">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Objective Metrics -->
+    <section class="metrics-grid" aria-label="Objective Evaluation Metrics">
+      <article class="card metric-card">
+        <span class="metric-label">Global SNR</span>
+        <div class="metric-value" id="metricSnr">&mdash;</div>
+        <div class="metric-sub" id="metricSnrSub">Supply clean reference for SNR</div>
+      </article>
+
+      <article class="card metric-card">
+        <span class="metric-label">Segmental SNR</span>
+        <div class="metric-value" id="metricSegSnr">&mdash;</div>
+        <div class="metric-sub" id="metricSegSnrSub">Active speech frames [-10, 35] dB</div>
+      </article>
+
+      <article class="card metric-card">
+        <span class="metric-label">RMSE</span>
+        <div class="metric-value" id="metricRmse">&mdash;</div>
+        <div class="metric-sub" id="metricRmseSub">Lower error indicates closer match</div>
+      </article>
+
+      <article class="card metric-card">
+        <span class="metric-label">DSP Speed</span>
+        <div class="metric-value" id="metricSpeed">&mdash;</div>
+        <div class="metric-sub" id="metricSpeedSub">Real-time factor &amp; FFT size</div>
+      </article>
+    </section>
+
+    <!-- Before vs After Comparison -->
+    <section class="compare-grid" aria-labelledby="compare-heading">
+      <h2 id="compare-heading" class="sr-only">Before and After Audio Comparison</h2>
+
+      <article class="card panel-card">
+        <div class="panel-header">
+          <div>
+            <h3>Original Noisy Input</h3>
+            <span id="noisyMeta" class="muted">No audio loaded</span>
+          </div>
+          <span class="pill pill-noisy">Before</span>
+        </div>
+        <audio id="noisyPlayer" controls preload="metadata"></audio>
+        <div class="canvas-block">
+          <div class="canvas-title">Time-Domain Waveform</div>
+          <canvas id="noisyWaveCanvas" width="600" height="120"></canvas>
+        </div>
+        <div class="canvas-block">
+          <div class="canvas-title">Spectrogram (dB)</div>
+          <canvas id="noisySpecCanvas" width="600" height="170"></canvas>
+        </div>
+      </article>
+
+      <article class="card panel-card">
+        <div class="panel-header">
+          <div>
+            <h3>Enhanced Speech Output</h3>
+            <span id="enhancedMeta" class="muted">Run enhancement to preview</span>
+          </div>
+          <span class="pill pill-enhanced">After</span>
+        </div>
+        <audio id="enhancedPlayer" controls preload="metadata"></audio>
+        <div class="canvas-block">
+          <div class="canvas-title">Time-Domain Waveform</div>
+          <canvas id="enhancedWaveCanvas" width="600" height="120"></canvas>
+        </div>
+        <div class="canvas-block">
+          <div class="canvas-title">Spectrogram (dB)</div>
+          <canvas id="enhancedSpecCanvas" width="600" height="170"></canvas>
+        </div>
+      </article>
+    </section>
+
+    <!-- DSP Pipeline Summary -->
+    <section class="card pipeline-card" aria-labelledby="pipeline-heading">
+      <h2 id="pipeline-heading">Custom DSP Pipeline</h2>
+      <div class="pipeline-steps">
+        <div class="step-box">
+          <span class="step-num">01</span>
+          <h3>Framing &amp; Hamming</h3>
+          <p>25 ms frames with 10 ms hop and Hamming windowing for smooth overlap-add.</p>
+        </div>
+        <div class="step-box">
+          <span class="step-num">02</span>
+          <h3>Radix-2 FFT</h3>
+          <p>Hand-written O(N log N) Cooley-Tukey FFT &amp; IFFT with Hermitian symmetry.</p>
+        </div>
+        <div class="step-box">
+          <span class="step-num">03</span>
+          <h3>Adaptive Noise Floor</h3>
+          <p>Block-wise 15th-percentile quiet-frame tracking adapts to changing noise levels.</p>
+        </div>
+        <div class="step-box">
+          <span class="step-num">04</span>
+          <h3>Spectral Subtraction</h3>
+          <p>Spectro-temporal gain smoothing reduces musical noise while preserving speech.</p>
+        </div>
+        <div class="step-box">
+          <span class="step-num">05</span>
+          <h3>WOLA Reconstruction</h3>
+          <p>Weighted overlap-add inverse STFT reconstructs clean mono 16-bit PCM WAV.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <span>Built for Single-Channel Speech Enhancement DSP &bull; Client-side JavaScript &amp; Python CLI compatible</span>
+  </footer>
+
+  <script type="module" src="./web/app.js"></script>
+</body>
+</html>
