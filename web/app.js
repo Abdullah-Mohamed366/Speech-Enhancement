@@ -1,11 +1,25 @@
 import {
+  BENCHMARK_SNRS,
+  LISTENING_CASES,
+  SCENARIOS,
   decodeWav,
   encodeWav,
   enhanceAudio,
   evaluateMetrics,
+  makeNoise,
+  mixAtSnr,
+  runBenchmarkSuite,
+  runSelfChecks,
 } from "./dsp.js";
 
 const els = {
+  tabBtns: document.querySelectorAll(".tab-btn"),
+  tabPanels: {
+    studio: document.getElementById("tab-studio"),
+    benchmark: document.getElementById("tab-benchmark"),
+    listening: document.getElementById("tab-listening"),
+    verify: document.getElementById("tab-verify"),
+  },
   noisyFileInput: document.getElementById("noisyFileInput"),
   cleanFileInput: document.getElementById("cleanFileInput"),
   noisyDropzone: document.getElementById("noisyDropzone"),
@@ -15,6 +29,9 @@ const els = {
   demoRainBtn: document.getElementById("demoRainBtn"),
   demoTrafficBtn: document.getElementById("demoTrafficBtn"),
   recordBtn: document.getElementById("recordBtn"),
+  synthScenarioSelect: document.getElementById("synthScenarioSelect"),
+  synthSnrSelect: document.getElementById("synthSnrSelect"),
+  synthMixBtn: document.getElementById("synthMixBtn"),
   alphaRange: document.getElementById("alphaRange"),
   betaRange: document.getElementById("betaRange"),
   alphaValue: document.getElementById("alphaValue"),
@@ -27,6 +44,8 @@ const els = {
   metricSnrSub: document.getElementById("metricSnrSub"),
   metricSegSnr: document.getElementById("metricSegSnr"),
   metricSegSnrSub: document.getElementById("metricSegSnrSub"),
+  metricLsd: document.getElementById("metricLsd"),
+  metricLsdSub: document.getElementById("metricLsdSub"),
   metricRmse: document.getElementById("metricRmse"),
   metricRmseSub: document.getElementById("metricRmseSub"),
   metricSpeed: document.getElementById("metricSpeed"),
@@ -39,17 +58,48 @@ const els = {
   enhancedWaveCanvas: document.getElementById("enhancedWaveCanvas"),
   noisySpecCanvas: document.getElementById("noisySpecCanvas"),
   enhancedSpecCanvas: document.getElementById("enhancedSpecCanvas"),
+  runBenchmarkBtn: document.getElementById("runBenchmarkBtn"),
+  exportCsvBtn: document.getElementById("exportCsvBtn"),
+  benchmarkStatus: document.getElementById("benchmarkStatus"),
+  benchmarkSummary: document.getElementById("benchmarkSummary"),
+  benchmarkBody: document.getElementById("benchmarkBody"),
+  prepareListeningBtn: document.getElementById("prepareListeningBtn"),
+  revealListeningBtn: document.getElementById("revealListeningBtn"),
+  listeningStatus: document.getElementById("listeningStatus"),
+  listeningPairs: document.getElementById("listeningPairs"),
+  listeningSummary: document.getElementById("listeningSummary"),
+  runVerifyBtn: document.getElementById("runVerifyBtn"),
+  verifySummary: document.getElementById("verifySummary"),
+  verifyResults: document.getElementById("verifyResults"),
 };
 
 const state = {
-  noisy: null, // { samples, sampleRate, label }
-  clean: null, // { samples, sampleRate, label }
-  enhanced: null, // { samples, sampleRate }
+  noisy: null,
+  clean: null,
+  enhanced: null,
   noisyUrl: null,
   enhancedUrl: null,
   recording: false,
   recCleanup: null,
+  benchmarkRows: [],
+  listeningPairs: [],
+  listeningUrls: [],
 };
+
+// Tab switching
+els.tabBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.tab;
+    els.tabBtns.forEach((b) => {
+      const active = b.dataset.tab === target;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", String(active));
+    });
+    Object.entries(els.tabPanels).forEach(([key, panel]) => {
+      panel.classList.toggle("active", key === target);
+    });
+  });
+});
 
 function setStatus(message, progress = null) {
   els.statusText.textContent = message;
@@ -70,7 +120,6 @@ function drawWaveform(canvas, samples, strokeColor) {
   const { width, height } = canvas;
   ctx.clearRect(0, 0, width, height);
 
-  // Subtle center line
   ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -116,7 +165,6 @@ function clearCanvas(canvas, placeholder = "") {
 }
 
 function dbToColor(norm) {
-  // Smooth acoustic heatmap: deep navy -> cyan -> emerald -> bright yellow
   const t = Math.max(0, Math.min(1, norm));
   let r = 0;
   let g = 0;
@@ -163,6 +211,20 @@ function drawSpectrogram(canvas, specData, cols, bins, minDb, maxDb) {
   ctx.putImageData(img, 0, 0);
 }
 
+function resetMetrics() {
+  [els.metricSnr, els.metricSegSnr, els.metricLsd].forEach((el) => {
+    el.textContent = "\u2014";
+    el.classList.remove("positive");
+  });
+  els.metricSnrSub.textContent = "Supply clean reference for SNR";
+  els.metricSegSnrSub.textContent = "20ms active frames [-10, 35] dB";
+  els.metricLsdSub.textContent = "Lower dB = less spectral distortion";
+  els.metricRmse.textContent = "\u2014";
+  els.metricRmseSub.textContent = "Lower error indicates closer match";
+  els.metricSpeed.textContent = "\u2014";
+  els.metricSpeedSub.textContent = "Real-time factor & FFT size";
+}
+
 function resetEnhancedOutput() {
   revokeUrl("enhancedUrl");
   state.enhanced = null;
@@ -175,19 +237,6 @@ function resetEnhancedOutput() {
   clearCanvas(els.enhancedWaveCanvas, "Enhanced waveform will appear here");
   clearCanvas(els.enhancedSpecCanvas, "Enhanced spectrogram will appear here");
   resetMetrics();
-}
-
-function resetMetrics() {
-  els.metricSnr.textContent = "\u2014";
-  els.metricSnr.classList.remove("positive");
-  els.metricSnrSub.textContent = "Supply clean reference for SNR";
-  els.metricSegSnr.textContent = "\u2014";
-  els.metricSegSnr.classList.remove("positive");
-  els.metricSegSnrSub.textContent = "Active speech frames [-10, 35] dB";
-  els.metricRmse.textContent = "\u2014";
-  els.metricRmseSub.textContent = "Lower error indicates closer match";
-  els.metricSpeed.textContent = "\u2014";
-  els.metricSpeedSub.textContent = "Real-time factor & FFT size";
 }
 
 function loadNoisyBuffer(arrayBuffer, label) {
@@ -241,6 +290,10 @@ function renderMetricsFromCurrent() {
   if (m.segDelta > 0) els.metricSegSnr.classList.add("positive");
   els.metricSegSnrSub.textContent = `${m.segBefore.toFixed(2)} dB \u2192 ${m.segAfter.toFixed(2)} dB`;
 
+  els.metricLsd.textContent = `${m.lsdAfter.toFixed(2)} dB`;
+  if (m.lsdAfter < m.lsdBefore) els.metricLsd.classList.add("positive");
+  els.metricLsdSub.textContent = `Before: ${m.lsdBefore.toFixed(2)} dB (\u0394 ${m.lsdDelta.toFixed(2)} dB)`;
+
   els.metricRmse.textContent = m.rmseAfter.toFixed(6);
   els.metricRmseSub.textContent = `Before: ${m.rmseBefore.toFixed(6)}`;
 }
@@ -250,6 +303,7 @@ async function runEnhancement() {
   els.enhanceBtn.disabled = true;
   els.demoRainBtn.disabled = true;
   els.demoTrafficBtn.disabled = true;
+  els.synthMixBtn.disabled = true;
   setStatus("Running custom Radix-2 STFT & adaptive spectral subtraction...", 0.05);
 
   try {
@@ -262,7 +316,6 @@ async function runEnhancement() {
     });
 
     const outWavBuffer = encodeWav(result.enhanced, state.noisy.sampleRate);
-    // Decode quantized 16-bit output so metrics match saved WAV accurately (like main.py)
     const savedDecoded = decodeWav(outWavBuffer);
     state.enhanced = {
       samples: savedDecoded.samples,
@@ -278,13 +331,12 @@ async function runEnhancement() {
     els.downloadBtn.setAttribute("aria-disabled", "false");
 
     const rtf = result.elapsedSec / result.durationSec;
-    els.enhancedMeta.textContent = `${state.noisy.sampleRate} Hz \u2022 ${result.durationSec.toFixed(2)} s \u2022 \u03b1=${alpha.toFixed(1)}, \u03b2=${beta.toFixed(2)}`;
+    els.enhancedMeta.textContent = `${state.noisy.sampleRate} Hz \u2022 ${result.durationSec.toFixed(2)} s \u2022 \u03b1=${alpha.toFixed(1)}, \u03b2=${beta.toFixed(3)}`;
     els.metricSpeed.textContent = `${result.elapsedSec.toFixed(3)} s`;
     els.metricSpeedSub.textContent = `RTF: ${rtf.toFixed(3)}x \u2022 NFFT: ${result.nfft}`;
 
     drawWaveform(els.enhancedWaveCanvas, savedDecoded.samples, "#34d399");
 
-    // Share identical dB color scale across both spectrograms for honest visual comparison
     const { cols, bins, noisy, enhanced } = result.spectrogram;
     let maxDb = -120;
     for (let i = 0; i < noisy.length; i++) {
@@ -302,7 +354,19 @@ async function runEnhancement() {
     els.enhanceBtn.disabled = false;
     els.demoRainBtn.disabled = false;
     els.demoTrafficBtn.disabled = false;
+    els.synthMixBtn.disabled = false;
   }
+}
+
+async function ensureCleanReference() {
+  if (state.clean) return state.clean;
+  const resp = await fetch("./clean_reference.wav");
+  if (!resp.ok) {
+    throw new Error("Upload a Clean Reference WAV or serve via HTTP/GitHub Pages.");
+  }
+  const buf = await resp.arrayBuffer();
+  loadCleanBuffer(buf, "clean_reference.wav");
+  return state.clean;
 }
 
 async function loadDemo(noisyFile, cleanFile) {
@@ -328,17 +392,31 @@ async function loadDemo(noisyFile, cleanFile) {
   }
 }
 
+async function runSyntheticMix() {
+  try {
+    setStatus("Generating synthetic noisy mix...", 0.1);
+    const clean = await ensureCleanReference();
+    const scenario = els.synthScenarioSelect.value;
+    const targetSnr = parseFloat(els.synthSnrSelect.value);
+    const noise = makeNoise(scenario, clean.samples.length, clean.sampleRate);
+    const mixed = mixAtSnr(clean.samples, noise, targetSnr);
+    const wavBuf = encodeWav(mixed, clean.sampleRate);
+    loadNoisyBuffer(wavBuf, `noisy_${scenario}_snr${targetSnr}.wav`);
+    await runEnhancement();
+  } catch (err) {
+    setStatus(`Synthetic mix error: ${err.message}`, 0);
+  }
+}
+
 async function toggleMicRecording() {
   if (state.recording) {
     if (state.recCleanup) state.recCleanup();
     return;
   }
-
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     setStatus("Microphone recording is not supported in this browser context.", 0);
     return;
   }
-
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -376,7 +454,6 @@ async function toggleMicRecording() {
         merged.set(chunk, offset);
         offset += chunk.length;
       }
-
       const sr = ctx.sampleRate;
       await ctx.close();
 
@@ -384,14 +461,275 @@ async function toggleMicRecording() {
         setStatus("Recording was too short. Please record at least 0.2 seconds.", 0);
         return;
       }
-
       state.clean = null;
-      els.cleanFileName.textContent = "Optional — cleared for live mic recording";
-      const wavBuf = encodeWav(merged, sr);
-      loadNoisyBuffer(wavBuf, "mic_recording.wav");
+      els.cleanFileName.textContent = "Optional \u2014 cleared for live mic recording";
+      loadNoisyBuffer(encodeWav(merged, sr), "mic_recording.wav");
     };
   } catch (err) {
     setStatus(`Microphone error: ${err.message}`, 0);
+  }
+}
+
+// Benchmark tab
+async function handleRunBenchmark() {
+  els.runBenchmarkBtn.disabled = true;
+  els.exportCsvBtn.disabled = true;
+  els.benchmarkSummary.innerHTML = "";
+  els.benchmarkBody.innerHTML = `<tr><td colspan="10" class="muted" style="text-align:center;">Running 16-case benchmark...</td></tr>`;
+
+  try {
+    const clean = await ensureCleanReference();
+    const alpha = parseFloat(els.alphaRange.value);
+    const beta = parseFloat(els.betaRange.value);
+    const rows = [];
+    els.benchmarkBody.innerHTML = "";
+
+    const allRows = await runBenchmarkSuite(clean.samples, clean.sampleRate, {
+      alpha,
+      beta,
+      scenarios: SCENARIOS,
+      snrs: BENCHMARK_SNRS,
+      onRow: (r, done, total) => {
+        rows.push(r);
+        els.benchmarkStatus.textContent = `Running case ${done}/${total}: ${r.scenario} @ ${r.targetSnrDb} dB (\u03b1=${alpha.toFixed(1)}, \u03b2=${beta.toFixed(3)})`;
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${r.scenario}</td>
+          <td>${r.snrBeforeDb.toFixed(2)}</td>
+          <td>${r.snrAfterDb.toFixed(2)}</td>
+          <td class="${r.snrImprovementDb > 0 ? "val-pos" : ""}">${r.snrImprovementDb >= 0 ? "+" : ""}${r.snrImprovementDb.toFixed(2)}</td>
+          <td>${r.segBeforeDb.toFixed(2)}</td>
+          <td>${r.segAfterDb.toFixed(2)}</td>
+          <td class="${r.segImprovementDb > 0 ? "val-pos" : ""}">${r.segImprovementDb >= 0 ? "+" : ""}${r.segImprovementDb.toFixed(2)}</td>
+          <td>${r.lsdBeforeDb.toFixed(2)}</td>
+          <td>${r.lsdAfterDb.toFixed(2)}</td>
+          <td>${r.rtf.toFixed(4)}</td>
+        `;
+        els.benchmarkBody.appendChild(tr);
+      },
+    });
+
+    state.benchmarkRows = allRows;
+    const meanSnr = allRows.reduce((s, r) => s + r.snrImprovementDb, 0) / allRows.length;
+    const meanSeg = allRows.reduce((s, r) => s + r.segImprovementDb, 0) / allRows.length;
+    const meanRtf = allRows.reduce((s, r) => s + r.rtf, 0) / allRows.length;
+    els.benchmarkSummary.innerHTML = `
+      <span class="summary-chip">Cases: ${allRows.length}</span>
+      <span class="summary-chip">Mean &Delta;SNR: ${meanSnr >= 0 ? "+" : ""}${meanSnr.toFixed(2)} dB</span>
+      <span class="summary-chip">Mean &Delta;SegSNR: ${meanSeg >= 0 ? "+" : ""}${meanSeg.toFixed(2)} dB</span>
+      <span class="summary-chip">Mean RTF: ${meanRtf.toFixed(4)}x</span>
+    `;
+    els.benchmarkStatus.textContent = `Benchmark complete (${allRows.length} cases, \u03b1=${alpha.toFixed(1)}, \u03b2=${beta.toFixed(3)}).`;
+    els.exportCsvBtn.disabled = false;
+  } catch (err) {
+    els.benchmarkStatus.textContent = `Benchmark error: ${err.message}`;
+  } finally {
+    els.runBenchmarkBtn.disabled = false;
+  }
+}
+
+function handleExportCsv() {
+  if (!state.benchmarkRows.length) return;
+  const headers = [
+    "scenario", "target_snr_db", "snr_before_db", "snr_after_db", "snr_improvement_db",
+    "segsnr_before_db", "segsnr_after_db", "segsnr_improvement_db",
+    "lsd_before_db", "lsd_after_db", "rmse_before", "rmse_after", "dsp_time_s", "realtime_factor",
+  ];
+  const lines = [headers.join(",")];
+  for (const r of state.benchmarkRows) {
+    lines.push([
+      r.scenario, r.targetSnrDb.toFixed(6), r.snrBeforeDb.toFixed(6), r.snrAfterDb.toFixed(6),
+      r.snrImprovementDb.toFixed(6), r.segBeforeDb.toFixed(6), r.segAfterDb.toFixed(6),
+      r.segImprovementDb.toFixed(6), r.lsdBeforeDb.toFixed(6), r.lsdAfterDb.toFixed(6),
+      r.rmseBefore.toFixed(6), r.rmseAfter.toFixed(6), r.dspTimeS.toFixed(6), r.rtf.toFixed(6),
+    ].join(","));
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "benchmark_results.csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Blinded listening test tab
+async function handlePrepareListening() {
+  els.prepareListeningBtn.disabled = true;
+  els.revealListeningBtn.disabled = true;
+  els.listeningSummary.innerHTML = "";
+  els.listeningPairs.innerHTML = "";
+  state.listeningUrls.forEach((u) => URL.revokeObjectURL(u));
+  state.listeningUrls = [];
+  state.listeningPairs = [];
+
+  try {
+    const clean = await ensureCleanReference();
+    const alpha = parseFloat(els.alphaRange.value);
+    const beta = parseFloat(els.betaRange.value);
+
+    for (let i = 0; i < LISTENING_CASES.length; i++) {
+      const c = LISTENING_CASES[i];
+      els.listeningStatus.textContent = `Preparing pair ${i + 1}/${LISTENING_CASES.length}: ${c.label}...`;
+      const noise = makeNoise(c.scenario, clean.samples.length, clean.sampleRate);
+      const noisy = mixAtSnr(clean.samples, noise, c.snrDb);
+      const res = await enhanceAudio(noisy, clean.sampleRate, {
+        alpha,
+        beta,
+        buildSpectrogram: false,
+      });
+
+      const swap = Math.random() < 0.5;
+      const aSamples = swap ? res.enhanced : noisy;
+      const bSamples = swap ? noisy : res.enhanced;
+      const aRole = swap ? "enhanced" : "noisy";
+      const bRole = swap ? "noisy" : "enhanced";
+
+      const urlA = URL.createObjectURL(new Blob([encodeWav(aSamples, clean.sampleRate)], { type: "audio/wav" }));
+      const urlB = URL.createObjectURL(new Blob([encodeWav(bSamples, clean.sampleRate)], { type: "audio/wav" }));
+      state.listeningUrls.push(urlA, urlB);
+
+      const pair = {
+        id: `pair_${String(i + 1).padStart(2, "0")}`,
+        label: c.label,
+        aRole,
+        bRole,
+      };
+      state.listeningPairs.push(pair);
+
+      const card = document.createElement("article");
+      card.className = "listening-card";
+      card.innerHTML = `
+        <div class="panel-header">
+          <h3>Pair ${i + 1}: ${c.label}</h3>
+          <span class="tag" id="reveal-${pair.id}">Blinded</span>
+        </div>
+        <div class="ab-row">
+          <span class="muted">Clip A</span>
+          <audio controls src="${urlA}"></audio>
+        </div>
+        <div class="ab-row">
+          <span class="muted">Clip B</span>
+          <audio controls src="${urlB}"></audio>
+        </div>
+        <div class="rating-row">
+          <label>A Clarity (1-5)
+            <select data-pair="${pair.id}" data-field="aClarity">
+              <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option>
+            </select>
+          </label>
+          <label>A Noise Free (1-5)
+            <select data-pair="${pair.id}" data-field="aNoise">
+              <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option>
+            </select>
+          </label>
+          <label>B Clarity (1-5)
+            <select data-pair="${pair.id}" data-field="bClarity">
+              <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option>
+            </select>
+          </label>
+          <label>B Noise Free (1-5)
+            <select data-pair="${pair.id}" data-field="bNoise">
+              <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option>
+            </select>
+          </label>
+        </div>
+        <label class="muted">Preference:
+          <select data-pair="${pair.id}" data-field="pref" style="width:100%;margin-top:0.25rem;">
+            <option value="A">Prefer Clip A</option>
+            <option value="B">Prefer Clip B</option>
+            <option value="Tie">Tie / Equal</option>
+          </select>
+        </label>
+      `;
+      els.listeningPairs.appendChild(card);
+    }
+
+    els.listeningStatus.textContent = "Blinded pairs ready! Listen, score each pair, then click \"Calculate & Reveal Results\".";
+    els.revealListeningBtn.disabled = false;
+  } catch (err) {
+    els.listeningStatus.textContent = `Listening test error: ${err.message}`;
+  } finally {
+    els.prepareListeningBtn.disabled = false;
+  }
+}
+
+function handleRevealListening() {
+  if (!state.listeningPairs.length) return;
+  const scores = {
+    noisy: { clarity: [], noise: [] },
+    enhanced: { clarity: [], noise: [] },
+  };
+  const prefCounts = { noisy: 0, enhanced: 0, tie: 0 };
+
+  for (const p of state.listeningPairs) {
+    const val = (field) => parseFloat(document.querySelector(`[data-pair="${p.id}"][data-field="${field}"]`).value);
+    const pref = document.querySelector(`[data-pair="${p.id}"][data-field="pref"]`).value;
+
+    scores[p.aRole].clarity.push(val("aClarity"));
+    scores[p.aRole].noise.push(val("aNoise"));
+    scores[p.bRole].clarity.push(val("bClarity"));
+    scores[p.bRole].noise.push(val("bNoise"));
+
+    if (pref === "A") prefCounts[p.aRole]++;
+    else if (pref === "B") prefCounts[p.bRole]++;
+    else prefCounts.tie++;
+
+    const tag = document.getElementById(`reveal-${p.id}`);
+    if (tag) tag.textContent = `A=${p.aRole} | B=${p.bRole}`;
+  }
+
+  const avg = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
+  const decided = prefCounts.enhanced + prefCounts.noisy;
+  const winPct = decided ? ((100 * prefCounts.enhanced) / decided).toFixed(1) : "N/A";
+
+  els.listeningSummary.innerHTML = `
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr><th>System</th><th>Mean Clarity (1-5)</th><th>Mean Noise Free (1-5)</th><th>Preferred</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Noisy Input</td>
+            <td>${avg(scores.noisy.clarity).toFixed(2)}</td>
+            <td>${avg(scores.noisy.noise).toFixed(2)}</td>
+            <td>${prefCounts.noisy}</td>
+          </tr>
+          <tr>
+            <td>Enhanced Output</td>
+            <td class="val-pos">${avg(scores.enhanced.clarity).toFixed(2)}</td>
+            <td class="val-pos">${avg(scores.enhanced.noise).toFixed(2)}</td>
+            <td class="val-pos">${prefCounts.enhanced} (${winPct}% of decided, ${prefCounts.tie} ties)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+// Verify self-checks tab
+async function handleRunVerify() {
+  els.runVerifyBtn.disabled = true;
+  els.verifySummary.textContent = "Running DSP & WAV self-checks...";
+  els.verifyResults.innerHTML = "";
+  try {
+    const checks = await runSelfChecks();
+    const passed = checks.filter((c) => c.ok).length;
+    els.verifySummary.textContent = `Summary: ${passed}/${checks.length} checks passed.`;
+    for (const c of checks) {
+      const div = document.createElement("div");
+      div.className = "verify-item";
+      div.innerHTML = `
+        <span><strong>${c.name}</strong>${c.detail ? ` <span class="muted">(${c.detail})</span>` : ""}</span>
+        <span class="status-pill ${c.ok ? "status-pass" : "status-fail"}">${c.ok ? "PASS" : "FAIL"}</span>
+      `;
+      els.verifyResults.appendChild(div);
+    }
+  } catch (err) {
+    els.verifySummary.textContent = `Verification error: ${err.message}`;
+  } finally {
+    els.runVerifyBtn.disabled = false;
   }
 }
 
@@ -400,8 +738,7 @@ function wireDropzone(dropzone, input, onFile) {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const buf = await file.arrayBuffer();
-      onFile(buf, file.name);
+      onFile(await file.arrayBuffer(), file.name);
     } catch (err) {
       setStatus(`File error (${file.name}): ${err.message}`, 0);
     }
@@ -425,8 +762,7 @@ function wireDropzone(dropzone, input, onFile) {
     const file = e.dataTransfer?.files?.[0];
     if (!file) return;
     try {
-      const buf = await file.arrayBuffer();
-      onFile(buf, file.name);
+      onFile(await file.arrayBuffer(), file.name);
     } catch (err) {
       setStatus(`File error (${file.name}): ${err.message}`, 0);
     }
@@ -438,13 +774,19 @@ els.alphaRange.addEventListener("input", () => {
 });
 
 els.betaRange.addEventListener("input", () => {
-  els.betaValue.textContent = parseFloat(els.betaRange.value).toFixed(2);
+  els.betaValue.textContent = parseFloat(els.betaRange.value).toFixed(3);
 });
 
 els.enhanceBtn.addEventListener("click", runEnhancement);
 els.demoRainBtn.addEventListener("click", () => loadDemo("noisy_rain.wav", "clean_reference.wav"));
 els.demoTrafficBtn.addEventListener("click", () => loadDemo("noisy_traffic.wav", "clean_reference_traffic.wav"));
+els.synthMixBtn.addEventListener("click", runSyntheticMix);
 els.recordBtn.addEventListener("click", toggleMicRecording);
+els.runBenchmarkBtn.addEventListener("click", handleRunBenchmark);
+els.exportCsvBtn.addEventListener("click", handleExportCsv);
+els.prepareListeningBtn.addEventListener("click", handlePrepareListening);
+els.revealListeningBtn.addEventListener("click", handleRevealListening);
+els.runVerifyBtn.addEventListener("click", handleRunVerify);
 
 wireDropzone(els.noisyDropzone, els.noisyFileInput, loadNoisyBuffer);
 wireDropzone(els.cleanDropzone, els.cleanFileInput, loadCleanBuffer);
